@@ -162,14 +162,14 @@ Esses comandos não devem retornar valores reais.
 # 3. Clonar o projeto
 
 ```bash
-git clone https://github.com/SEU_USUARIO_GITHUB/sqs-request-manager.git
+git clone https://github.com/JeanKoerich/sqs-request-manager.git
 cd sqs-request-manager
 ```
 
 Substitua:
 
 ```text
-SEU_USUARIO_GITHUB
+JeanKoerich
 ```
 
 pelo seu usuário no GitHub.
@@ -220,19 +220,19 @@ docker login
 ## Imagem da aplicação web
 
 ```bash
-docker build -t SEU_USUARIO_DOCKERHUB/sqs-request-web:latest ./web
+docker build -t jeankoerich/sqs-request-web:latest ./web
 ```
 
 ## Imagem do worker
 
 ```bash
-docker build -t SEU_USUARIO_DOCKERHUB/sqs-request-worker:latest ./worker
+docker build -t jeankoerich/sqs-request-worker:latest ./worker
 ```
 
 Substitua:
 
 ```text
-SEU_USUARIO_DOCKERHUB
+jeankoerich
 ```
 
 pelo seu usuário no Docker Hub.
@@ -242,8 +242,8 @@ pelo seu usuário no Docker Hub.
 # 6. Enviar imagens para o Docker Hub
 
 ```bash
-docker push SEU_USUARIO_DOCKERHUB/sqs-request-web:latest
-docker push SEU_USUARIO_DOCKERHUB/sqs-request-worker:latest
+docker push jeankoerich/sqs-request-web:latest
+docker push jeankoerich/sqs-request-worker:latest
 ```
 
 Depois, confirme no Docker Hub se os dois repositórios foram criados:
@@ -267,7 +267,7 @@ k8s/worker.yaml
 substitua:
 
 ```text
-SEU_USUARIO_DOCKERHUB
+jeankoerich
 ```
 
 pelo seu usuário real do Docker Hub.
@@ -490,15 +490,15 @@ O histórico permanece salvo no PostgreSQL mesmo depois que a mensagem é removi
 Depois de modificar o projeto, gere novamente as imagens:
 
 ```bash
-docker build -t SEU_USUARIO_DOCKERHUB/sqs-request-web:latest ./web
-docker build -t SEU_USUARIO_DOCKERHUB/sqs-request-worker:latest ./worker
+docker build -t jeankoerich/sqs-request-web:latest ./web
+docker build -t jeankoerich/sqs-request-worker:latest ./worker
 ```
 
 Envie para o Docker Hub:
 
 ```bash
-docker push SEU_USUARIO_DOCKERHUB/sqs-request-web:latest
-docker push SEU_USUARIO_DOCKERHUB/sqs-request-worker:latest
+docker push jeankoerich/sqs-request-web:latest
+docker push jeankoerich/sqs-request-worker:latest
 ```
 
 Reinicie os deployments:
@@ -571,7 +571,7 @@ git init
 git add .
 git commit -m "feat: adiciona aplicação com AWS SQS, Docker e K3S"
 git branch -M main
-git remote add origin https://github.com/SEU_USUARIO_GITHUB/sqs-request-manager.git
+git remote add origin https://github.com/JeanKoerich/sqs-request-manager.git
 git push -u origin main
 ```
 
