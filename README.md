@@ -1,683 +1,155 @@
 # AWS SQS Request Manager
 
-Aplicação web para envio e acompanhamento de requisições utilizando **AWS SQS**, **Python**, **PostgreSQL**, **Docker** e **K3S**.
+**Aplicação demonstrativa de mensageria assíncrona com Python, FastAPI, Amazon SQS e SQLite.**
 
-O sistema permite cadastrar uma requisição pela interface web e acompanhar a alteração do status:
+A ideia é simples: uma API recebe uma mensagem, envia essa mensagem para uma fila na AWS e um processo em segundo plano a consome. Depois do processamento, a mensagem fica disponível em uma página web.
 
-```text
-PENDENTE → PROCESSANDO → CONCLUÍDA
+> Projeto acadêmico de Cloud Computing. A implementação atual usa **FastAPI e SQLite**. Não utiliza Flask nem PostgreSQL, e não inclui manifests de Kubernetes/K3s no repositório publicado.
+
+## Como funciona
+
+1. Um cliente envia um **nome** e uma **mensagem** para a API.
+2. A API envia os dados para uma fila **Amazon SQS**.
+3. Um **worker Python** consulta a fila e recebe a mensagem.
+4. O worker grava a mensagem em **SQLite** e solicita a exclusão da mensagem da fila.
+5. Uma página HTML consulta a API periodicamente e exibe as mensagens processadas.
+
+```mermaid
+flowchart LR
+    A[Cliente HTTP / Swagger] -->|POST /mensagens| B[API FastAPI]
+    B -->|Envia| C[Amazon SQS]
+    C -->|Entrega| D[Worker Python]
+    D -->|Grava| E[(SQLite)]
+    D -->|Exclui após gravação| C
+    E -->|Consulta| B
+    B -->|GET /mensagens| F[Página web]
 ```
 
-A API registra a requisição no PostgreSQL e envia uma mensagem para a fila SQS. Um worker Python consome essa mensagem, processa a solicitação e atualiza o status apresentado na tela.
+**Importante:** na versão atual, a API e o worker são executados dentro do mesmo processo Python. A confirmação de envio para o SQS não significa que a mensagem já foi processada.
 
----
+## Tecnologias
 
-## Arquitetura
+| Tecnologia | Papel |
+| --- | --- |
+| Python 3.12 | Linguagem da aplicação |
+| FastAPI | API HTTP e documentação interativa |
+| Boto3 | Comunicação com o Amazon SQS |
+| Amazon SQS | Fila de mensagens na AWS |
+| SQLite | Armazenamento das mensagens recebidas |
+| HTML + JavaScript | Interface de consulta |
+| Docker | Empacotamento e execução |
 
-```text
-Navegador
-   |
-   v
-Aplicação Web Flask
-   |                     |
-   | INSERT              | SendMessage
-   v                     v
-PostgreSQL            AWS SQS
-                         |
-                         | ReceiveMessage
-                         v
-                    Worker Python
-                         |
-                         | UPDATE
-                         v
-                    PostgreSQL
+## Executar localmente com Docker
+
+### 1. Pré-requisitos
+
+- Git e Docker instalados.
+- Uma fila Amazon SQS previamente criada.
+- Credenciais AWS válidas, com permissões para enviar, receber e excluir mensagens da fila.
+
+O uso de serviços AWS pode gerar custos.
+
+### 2. Clonar e configurar
+
+No **PowerShell**:
+
+```powershell
+git clone https://github.com/Koerichj/aws-sqs-request-manager.git
+cd aws-sqs-request-manager
+Copy-Item .env.example .env
+notepad .env
 ```
 
-No ambiente AWS, a aplicação pode ser executada em um cluster K3S distribuído entre instâncias EC2 em zonas de disponibilidade diferentes.
+No `.env`, configure suas credenciais e a URL da fila:
 
----
+```dotenv
+AWS_ACCESS_KEY_ID=SUA_ACCESS_KEY
+AWS_SECRET_ACCESS_KEY=SUA_SECRET_KEY
+AWS_SESSION_TOKEN=SEU_SESSION_TOKEN
+AWS_DEFAULT_REGION=us-east-1
+SQS_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/ID_DA_CONTA/NOME_DA_FILA
+```
 
-## Estrutura do projeto
+**Atenção:** `AWS_SESSION_TOKEN` é necessário para credenciais temporárias, como as do AWS Academy. O código consulta explicitamente `AWS_DEFAULT_REGION` (não apenas `AWS_REGION`, que aparece no arquivo de exemplo original). **Nunca publique seu `.env` ou as credenciais.**
+
+### 3. Construir e iniciar
+
+```powershell
+docker build -t aws-sqs-request-manager:local .
+docker volume create sqs-request-data
+
+docker run --rm --name aws-sqs-request-manager `
+  -p 8000:8000 `
+  --env-file .env `
+  -v sqs-request-data:/app/data `
+  aws-sqs-request-manager:local
+```
+
+O Dockerfile executa a aplicação com um usuário não privilegiado e instala apenas distribuições Python binárias. O volume preserva o banco SQLite entre execuções. Pressione `Ctrl+C` para encerrar.
+
+### 4. Testar
+
+| URL | Função |
+| --- | --- |
+| `http://localhost:8000` | Página com mensagens processadas |
+| `http://localhost:8000/docs` | Documentação interativa Swagger |
+| `http://localhost:8000/status` | Status básico da API |
+| `http://localhost:8000/mensagens` | Lista JSON de mensagens processadas |
+
+Em `http://localhost:8000/docs`, abra **POST /mensagens**, clique em **Try it out** e envie:
+
+```json
+{
+  "nome": "Teste de integração",
+  "mensagem": "Mensagem enviada para processamento via SQS"
+}
+```
+
+Ou envie diretamente pelo PowerShell:
+
+```powershell
+$body = @{
+  nome = "Teste de integração"
+  mensagem = "Mensagem enviada para processamento via SQS"
+} | ConvertTo-Json
+
+Invoke-RestMethod -Uri http://localhost:8000/mensagens `
+  -Method Post -ContentType "application/json" -Body $body
+```
+
+**Resultado esperado:** a API confirma o envio e retorna um identificador do SQS. Após o worker consumir a mensagem, ela aparece na página inicial com o rótulo **Processada**. A página atualiza a lista periodicamente.
+
+## Estrutura do repositório
 
 ```text
-sqs-request-manager/
-│
-├── web/
-│   ├── app.py
-│   ├── requirements.txt
-│   ├── Dockerfile
-│   ├── templates/
-│   │   └── index.html
-│   └── static/
-│       ├── style.css
-│       └── script.js
-│
-├── worker/
-│   ├── worker.py
-│   ├── requirements.txt
-│   └── Dockerfile
-│
-├── k8s/
-│   ├── namespace.yaml
-│   ├── postgres.yaml
-│   ├── web.yaml
-│   ├── worker.yaml
-│   └── configmap.example.yaml
-│
-├── .gitignore
+aws-sqs-request-manager/
+├── app/
+│   ├── main.py               # Endpoints FastAPI e inicialização do worker
+│   ├── worker.py             # Recebimento e consumo das mensagens SQS
+│   ├── database.py           # Persistência SQLite
+│   └── templates/
+│       └── index.html        # Página de mensagens processadas
+├── data/
+│   └── mensagens.db          # Arquivo de banco presente no repositório
+├── Dockerfile
+├── requirements.txt
+├── .env.example
 └── README.md
 ```
 
----
+Por padrão, o SQLite em execução no container usa `/app/data/mensagens.db`. O arquivo `data/mensagens.db` do repositório não é copiado para a imagem pelo Dockerfile atual.
 
-# 1. Pré-requisitos
+## Limitações e evolução
 
-Antes de iniciar, instale:
+- A página mostra apenas mensagens **já processadas**. Os estados `PENDENTE → PROCESSANDO → CONCLUÍDA` mencionados na documentação antiga **não estão implementados** nesta versão.
+- A API e o worker compartilham o mesmo processo; separar os serviços é uma melhoria futura.
+- O banco possui identificador SQS único para reduzir registros duplicados, mas a solução não substitui uma estratégia completa de idempotência e recuperação de falhas.
+- As dependências diretas estão fixadas em `requirements.txt`, porém não existe, na versão consultada, um lock completo com hashes das dependências transitivas.
+- A presença de análise SonarCloud ou de um Dockerfile reforçado não comprova, isoladamente, testes de integração bem-sucedidos.
 
-- Git
-- Docker
-- Conta no Docker Hub
-- Acesso ao AWS Academy Learner Lab
-- Cluster K3S já configurado
-- `kubectl` funcionando no servidor principal
-
-Teste o cluster:
-
-```bash
-kubectl get nodes
-```
-
-Os nós devem aparecer como `Ready`.
+**Próximas melhorias:** testes automatizados com AWS simulada, pipeline de CI, cobertura, processamento separado, rastreamento de status e revisão do arquivo SQLite versionado.
 
 ---
 
-# 2. Segurança
-
-## Não envie credenciais para o GitHub
-
-Nunca adicione no repositório:
-
-```text
-AWS_ACCESS_KEY_ID
-AWS_SECRET_ACCESS_KEY
-AWS_SESSION_TOKEN
-Senhas do PostgreSQL
-Arquivos .env reais
-Arquivos YAML com credenciais preenchidas
-Chaves .pem
-```
-
-No AWS Academy, as credenciais são temporárias. Além da Access Key e da Secret Key, também é obrigatório utilizar:
-
-```text
-AWS_SESSION_TOKEN
-```
-
-As credenciais devem ser criadas diretamente no cluster Kubernetes por meio de `Secrets`.
-
-## Arquivos que devem permanecer fora do Git
-
-Adicione no arquivo `.gitignore`:
-
-```gitignore
-.env
-.env.*
-!.env.example
-
-*.pem
-*.key
-
-aws-secret.yaml
-postgres-secret.yaml
-secrets.yaml
-
-k8s/configmap.yaml
-
-__pycache__/
-*.pyc
-
-.vscode/
-.idea/
-```
-
-Antes de publicar o repositório, valide:
-
-```bash
-git status
-```
-
-Também pesquise por possíveis credenciais adicionadas por engano:
-
-```bash
-git grep -n "AWS_ACCESS_KEY_ID"
-git grep -n "AWS_SECRET_ACCESS_KEY"
-git grep -n "AWS_SESSION_TOKEN"
-git grep -n "POSTGRES_PASSWORD"
-```
-
-Esses comandos não devem retornar valores reais.
-
----
-
-# 3. Clonar o projeto
-
-```bash
-git clone https://github.com/JeanKoerich/sqs-request-manager.git
-cd sqs-request-manager
-```
-
-Substitua:
-
-```text
-JeanKoerich
-```
-
-pelo seu usuário no GitHub.
-
----
-
-# 4. Criar a fila SQS
-
-No AWS Academy:
-
-```text
-AWS Academy Learner Lab
-→ Start Lab
-→ AWS Console
-→ Amazon SQS
-→ Create queue
-```
-
-Configure:
-
-```text
-Type: Standard
-Name: fila-requisicoes
-Receive message wait time: 20 seconds
-Visibility timeout: 30 seconds
-```
-
-Depois de criar, copie a URL da fila.
-
-Exemplo:
-
-```text
-https://sqs.us-east-1.amazonaws.com/123456789012/fila-requisicoes
-```
-
-A URL da fila será usada na configuração do Kubernetes.
-
----
-
-# 5. Criar imagens Docker
-
-Faça login no Docker Hub:
-
-```bash
-docker login
-```
-
-## Imagem da aplicação web
-
-```bash
-docker build -t jeankoerich/sqs-request-web:latest ./web
-```
-
-## Imagem do worker
-
-```bash
-docker build -t jeankoerich/sqs-request-worker:latest ./worker
-```
-
-Substitua:
-
-```text
-jeankoerich
-```
-
-pelo seu usuário no Docker Hub.
-
----
-
-# 6. Enviar imagens para o Docker Hub
-
-```bash
-docker push jeankoerich/sqs-request-web:latest
-docker push jeankoerich/sqs-request-worker:latest
-```
-
-Depois, confirme no Docker Hub se os dois repositórios foram criados:
-
-```text
-sqs-request-web
-sqs-request-worker
-```
-
----
-
-# 7. Ajustar os manifests Kubernetes
-
-Nos arquivos:
-
-```text
-k8s/web.yaml
-k8s/worker.yaml
-```
-
-substitua:
-
-```text
-jeankoerich
-```
-
-pelo seu usuário real do Docker Hub.
-
-Exemplo:
-
-```yaml
-image: jeankoerich/sqs-request-web:latest
-```
-
-e:
-
-```yaml
-image: jeankoerich/sqs-request-worker:latest
-```
-
----
-
-# 8. Configurar a URL da fila
-
-Copie o arquivo de exemplo:
-
-```bash
-cp k8s/configmap.example.yaml k8s/configmap.yaml
-```
-
-Edite:
-
-```bash
-nano k8s/configmap.yaml
-```
-
-Informe a URL da fila:
-
-```yaml
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: sqs-config
-  namespace: sqs-app
-data:
-  AWS_REGION: "us-east-1"
-  SQS_QUEUE_URL: "URL_DA_SUA_FILA"
-```
-
-Exemplo:
-
-```yaml
-SQS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/123456789012/fila-requisicoes"
-```
-
-O arquivo `k8s/configmap.yaml` não deve ser enviado ao GitHub.
-
----
-
-# 9. Criar namespace
-
-```bash
-kubectl apply -f k8s/namespace.yaml
-```
-
-Confira:
-
-```bash
-kubectl get namespaces
-```
-
----
-
-# 10. Criar credenciais AWS Academy no cluster
-
-No AWS Academy:
-
-```text
-AWS Academy Learner Lab
-→ AWS Details
-→ AWS CLI
-→ Show
-```
-
-Copie:
-
-```text
-AWS_ACCESS_KEY_ID
-AWS_SECRET_ACCESS_KEY
-AWS_SESSION_TOKEN
-```
-
-Depois crie a Secret diretamente no cluster:
-
-```bash
-kubectl create secret generic aws-credentials \
-  --namespace sqs-app \
-  --from-literal=AWS_ACCESS_KEY_ID="SUA_ACCESS_KEY" \
-  --from-literal=AWS_SECRET_ACCESS_KEY="SUA_SECRET_KEY" \
-  --from-literal=AWS_SESSION_TOKEN="SEU_SESSION_TOKEN"
-```
-
-Não crie um arquivo YAML preenchido com essas credenciais dentro do projeto.
-
-Confira apenas se a Secret foi criada:
-
-```bash
-kubectl get secrets -n sqs-app
-```
-
-Não use comandos que exibam os valores das credenciais na tela durante gravações ou apresentações.
-
----
-
-# 11. Criar credenciais do PostgreSQL
-
-Crie a Secret do banco diretamente no cluster:
-
-```bash
-kubectl create secret generic postgres-credentials \
-  --namespace sqs-app \
-  --from-literal=POSTGRES_DB="requisicoes_db" \
-  --from-literal=POSTGRES_USER="postgres" \
-  --from-literal=POSTGRES_PASSWORD="ALTERE_PARA_UMA_SENHA_FORTE"
-```
-
-Use uma senha diferente da senha de exemplo.
-
----
-
-# 12. Aplicar configurações
-
-```bash
-kubectl apply -f k8s/configmap.yaml
-kubectl apply -f k8s/postgres.yaml
-kubectl apply -f k8s/web.yaml
-kubectl apply -f k8s/worker.yaml
-```
-
----
-
-# 13. Verificar os pods
-
-```bash
-kubectl get pods -n sqs-app -o wide
-```
-
-Resultado esperado:
-
-```text
-postgres-...              Running
-sqs-request-web-...       Running
-sqs-request-worker-...    Running
-```
-
-Caso algum pod apresente erro:
-
-```bash
-kubectl describe pod NOME_DO_POD -n sqs-app
-```
-
-Para visualizar logs:
-
-```bash
-kubectl logs -f deployment/sqs-request-web -n sqs-app
-kubectl logs -f deployment/sqs-request-worker -n sqs-app
-```
-
----
-
-# 14. Acessar a aplicação
-
-A aplicação utiliza um Service do tipo `NodePort`.
-
-Acesse:
-
-```text
-http://IP_PUBLICO_DA_INSTANCIA:30080
-```
-
-Exemplo:
-
-```text
-http://54.123.45.67:30080
-```
-
-Como o cluster possui múltiplas instâncias, também é possível testar utilizando o IP público dos outros nós.
-
----
-
-# 15. Testar o processamento
-
-Na tela:
-
-1. Informe um título.
-2. Informe uma descrição.
-3. Selecione a prioridade.
-4. Clique em **Enviar requisição**.
-
-O registro deve aparecer inicialmente como:
-
-```text
-PENDENTE
-```
-
-Depois:
-
-```text
-PROCESSANDO
-```
-
-Por fim:
-
-```text
-CONCLUÍDA
-```
-
-O histórico permanece salvo no PostgreSQL mesmo depois que a mensagem é removida da fila SQS.
-
----
-
-# 16. Atualizar a aplicação depois de alterar o código
-
-Depois de modificar o projeto, gere novamente as imagens:
-
-```bash
-docker build -t jeankoerich/sqs-request-web:latest ./web
-docker build -t jeankoerich/sqs-request-worker:latest ./worker
-```
-
-Envie para o Docker Hub:
-
-```bash
-docker push jeankoerich/sqs-request-web:latest
-docker push jeankoerich/sqs-request-worker:latest
-```
-
-Reinicie os deployments:
-
-```bash
-kubectl rollout restart deployment/sqs-request-web -n sqs-app
-kubectl rollout restart deployment/sqs-request-worker -n sqs-app
-```
-
-Acompanhe:
-
-```bash
-kubectl rollout status deployment/sqs-request-web -n sqs-app
-kubectl rollout status deployment/sqs-request-worker -n sqs-app
-```
-
----
-
-# 17. Atualizar credenciais expiradas do AWS Academy
-
-Quando as credenciais temporárias expirarem, podem aparecer erros como:
-
-```text
-ExpiredToken
-InvalidClientTokenId
-The security token included in the request is expired
-```
-
-Exclua a Secret antiga:
-
-```bash
-kubectl delete secret aws-credentials -n sqs-app
-```
-
-Crie novamente com os dados atualizados:
-
-```bash
-kubectl create secret generic aws-credentials \
-  --namespace sqs-app \
-  --from-literal=AWS_ACCESS_KEY_ID="NOVA_ACCESS_KEY" \
-  --from-literal=AWS_SECRET_ACCESS_KEY="NOVA_SECRET_KEY" \
-  --from-literal=AWS_SESSION_TOKEN="NOVO_SESSION_TOKEN"
-```
-
-Reinicie os deployments:
-
-```bash
-kubectl rollout restart deployment/sqs-request-web -n sqs-app
-kubectl rollout restart deployment/sqs-request-worker -n sqs-app
-```
-
----
-
-# 18. Publicar o projeto no GitHub
-
-Confira se não existem credenciais expostas:
-
-```bash
-git status
-git grep -n "AWS_ACCESS_KEY_ID"
-git grep -n "AWS_SECRET_ACCESS_KEY"
-git grep -n "AWS_SESSION_TOKEN"
-git grep -n "POSTGRES_PASSWORD"
-```
-
-Depois publique:
-
-```bash
-git init
-git add .
-git commit -m "feat: adiciona aplicação com AWS SQS, Docker e K3S"
-git branch -M main
-git remote add origin https://github.com/JeanKoerich/sqs-request-manager.git
-git push -u origin main
-```
-
----
-
-# 19. Verificações de segurança antes do push
-
-Antes de cada envio ao GitHub, confirme:
-
-```text
-[ ] Nenhuma Access Key foi incluída nos arquivos
-[ ] Nenhuma Secret Key foi incluída nos arquivos
-[ ] Nenhum Session Token foi incluído nos arquivos
-[ ] Nenhuma chave .pem foi adicionada
-[ ] Nenhuma senha real do PostgreSQL foi adicionada
-[ ] Nenhum arquivo .env real foi adicionado
-[ ] Arquivos de secrets estão listados no .gitignore
-[ ] O comando git status foi revisado
-```
-
----
-
-# 20. Comandos úteis
-
-## Listar nós
-
-```bash
-kubectl get nodes -o wide
-```
-
-## Listar pods
-
-```bash
-kubectl get pods -n sqs-app -o wide
-```
-
-## Listar serviços
-
-```bash
-kubectl get svc -n sqs-app
-```
-
-## Listar deployments
-
-```bash
-kubectl get deployments -n sqs-app
-```
-
-## Reiniciar aplicação web
-
-```bash
-kubectl rollout restart deployment/sqs-request-web -n sqs-app
-```
-
-## Reiniciar workers
-
-```bash
-kubectl rollout restart deployment/sqs-request-worker -n sqs-app
-```
-
-## Visualizar logs dos workers
-
-```bash
-kubectl logs -f deployment/sqs-request-worker -n sqs-app
-```
-
----
-
-# 21. Fluxo resumido
-
-```text
-Usuário envia uma requisição pela tela
-        |
-        v
-Aplicação Flask grava no PostgreSQL
-        |
-        v
-Aplicação envia mensagem para o AWS SQS
-        |
-        v
-Worker Python consome a mensagem
-        |
-        v
-Worker altera status para PROCESSANDO
-        |
-        v
-Worker conclui a tarefa
-        |
-        v
-Worker altera status para CONCLUÍDA
-        |
-        v
-Mensagem é removida da fila SQS
-```
-
----
-
-## Tecnologias utilizadas
-
-- AWS Academy Learner Lab
-- Amazon SQS
-- Amazon EC2
-- Python
-- Flask
-- PostgreSQL
-- Docker
-- Docker Hub
-- Kubernetes
-- K3S
+**Autor:** Jean Koerich  
+**Contexto:** projeto acadêmico de Cloud Computing, integração de sistemas e mensageria assíncrona.
